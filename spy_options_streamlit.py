@@ -13,6 +13,7 @@ from typing import Any
 import pandas as pd
 import requests
 import streamlit as st
+import yfinance as yf
 
 
 YAHOO_OPTIONS_URL = "https://query1.finance.yahoo.com/v7/finance/options/SPY"
@@ -26,14 +27,36 @@ st.caption("Find low-premium SPY calls and puts 7–10 days from expiration and 
 
 @st.cache_data(ttl=60, show_spinner=False)
 def load_chain(expiration: int | None = None) -> dict[str, Any]:
-    params = {"date": expiration} if expiration else {}
-    response = requests.get(YAHOO_OPTIONS_URL, params=params, headers=HEADERS, timeout=20)
-    response.raise_for_status()
-    payload = response.json()
-    result = payload.get("optionChain", {}).get("result", [])
-    if not result:
-        raise RuntimeError("Yahoo Finance returned no SPY option-chain data.")
-    return result[0]
+    """Load Yahoo data through yfinance, which handles Yahoo's crumb/cookie flow."""
+    try:
+        ticker = yf.Ticker("SPY")
+        expirations = tuple(ticker.options or ())
+        quote = ticker.fast_info
+        spot = float(quote["last_price"])
+        expiration_dates = [int(datetime.strptime(item, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()) for item in expirations]
+        if expiration is None:
+            return {"quote": {"regularMarketPrice": spot}, "expirationDates": expiration_dates}
+        target = datetime.fromtimestamp(expiration, tz=timezone.utc).strftime("%Y-%m-%d")
+        chain = ticker.option_chain(target)
+        return {
+            "quote": {"regularMarketPrice": spot},
+            "options": [{"calls": chain.calls.to_dict("records"), "puts": chain.puts.to_dict("records")}],
+        }
+    except Exception as yfinance_error:
+        # Retain the direct endpoint as a fallback for environments where yfinance is unavailable.
+        if expiration is None:
+            params = {}
+        else:
+            params = {"date": expiration}
+        response = requests.get(YAHOO_OPTIONS_URL, params=params, headers=HEADERS, timeout=20)
+        if response.status_code == 401:
+            raise RuntimeError("Yahoo Finance denied the data request (401). yfinance also failed; try again later or configure a market-data proxy.") from yfinance_error
+        response.raise_for_status()
+        payload = response.json()
+        result = payload.get("optionChain", {}).get("result", [])
+        if not result:
+            raise RuntimeError("Yahoo Finance returned no SPY option-chain data.")
+        return result[0]
 
 
 def dte(expiration: int) -> int:
