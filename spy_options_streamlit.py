@@ -13,7 +13,10 @@ from typing import Any
 import pandas as pd
 import requests
 import streamlit as st
-import yfinance as yf
+try:
+    import yfinance as yf
+except ModuleNotFoundError:  # Allows the app to display setup errors instead of crashing during deployment.
+    yf = None
 
 
 YAHOO_OPTIONS_URL = "https://query1.finance.yahoo.com/v7/finance/options/SPY"
@@ -29,6 +32,8 @@ st.caption("Find low-premium SPY calls and puts 7–10 days from expiration and 
 def load_chain(expiration: int | None = None) -> dict[str, Any]:
     """Load Yahoo data through yfinance, which handles Yahoo's crumb/cookie flow."""
     try:
+        if yf is None:
+            raise ModuleNotFoundError("yfinance is not installed")
         ticker = yf.Ticker("SPY")
         expirations = tuple(ticker.options or ())
         quote = ticker.fast_info
@@ -65,6 +70,15 @@ def dte(expiration: int) -> int:
     return (expiry - today).days
 
 
+def numeric(value: Any, default: float = 0.0) -> float:
+    """Convert Yahoo numeric fields safely; Yahoo often returns NaN for sparse contracts."""
+    try:
+        number = float(value)
+        return default if pd.isna(number) else number
+    except (TypeError, ValueError):
+        return default
+
+
 def scan_options(min_dte: int, max_dte: int, strike_distance: float, min_premium: float, max_premium: float) -> tuple[float, pd.DataFrame, int]:
     initial = load_chain()
     spot = float(initial["quote"]["regularMarketPrice"])
@@ -79,10 +93,10 @@ def scan_options(min_dte: int, max_dte: int, strike_distance: float, min_premium
         expiry_date = datetime.fromtimestamp(expiration, tz=timezone.utc).date().isoformat()
         for option_type, key in (("Call", "calls"), ("Put", "puts")):
             for contract in option_block.get(key, []):
-                ask = float(contract.get("ask") or 0)
-                last = float(contract.get("lastPrice") or 0)
+                ask = numeric(contract.get("ask"))
+                last = numeric(contract.get("lastPrice"))
                 premium = ask if ask > 0 else last
-                strike = float(contract.get("strike"))
+                strike = numeric(contract.get("strike"))
                 if abs(strike - spot) <= strike_distance and min_premium <= premium <= max_premium:
                     records.append({
                         "Type": option_type,
@@ -91,11 +105,11 @@ def scan_options(min_dte: int, max_dte: int, strike_distance: float, min_premium
                         "Strike": strike,
                         "Premium": premium,
                         "Contract cost": premium * 100,
-                        "Bid": float(contract.get("bid") or 0),
+                        "Bid": numeric(contract.get("bid")),
                         "Ask": ask,
                         "Last": last,
-                        "Volume": int(contract.get("volume") or 0),
-                        "Open interest": int(contract.get("openInterest") or 0),
+                        "Volume": int(numeric(contract.get("volume"))),
+                        "Open interest": int(numeric(contract.get("openInterest"))),
                         "Symbol": contract.get("contractSymbol", ""),
                     })
 
